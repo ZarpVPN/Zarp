@@ -267,7 +267,7 @@ static partial class Program
 
         // сохранённая пара перестала работать: пробуются остальные проверенные, потом новый поиск; всё это называется своими словами
         engine = ProxyEngine(out fake);
-        await engine.ConnectAsync();
+        await engine.SearchAsync(full: false); // обе сохранённые пары готовит явный поиск; главная кнопка берёт только первую рабочую
         Check(engine.State == EngineState.Connected && engine.Config.Results.Values.Count(r => r.Ok && r.Confirmed) == 2, "Setup: connected, both pairs verified");
         var chosen = engine.Selected;
         await engine.DisconnectAsync();
@@ -278,13 +278,17 @@ static partial class Program
             "When the saved pair and the other verified one fail, the search runs again and nothing is left on: " + engine.State + " " + engine.Detail);
         // только выбранная пара умерла: подключение берёт другую проверенную
         engine = ProxyEngine(out fake);
-        await engine.ConnectAsync();
+        await engine.SearchAsync(full: false);
+        Check(engine.State == EngineState.Connected && engine.Config.Results.Values.Count(r => r.Ok && r.Confirmed) == 2,
+            "Setup: both fallback pairs are verified by an explicit scan");
         chosen = engine.Selected;
         await engine.DisconnectAsync();
         fake.Measure = s => engine.Zapret.RunningStrategyArgs() == chosen.Args.Trim() ? new ProxyMeasure { Error = "timeout" } : new ProxyMeasure { Ok = true, FirstMs = 200, PingMs = 50 };
+        int probes = fake.Probes;
         await engine.ConnectAsync();
         Check(engine.State == EngineState.Connected && engine.Selected != null && engine.Selected.Id != chosen.Id && engine.Zapret.RunningStrategyArgs() == engine.Selected.Args.Trim() && !engine.Config.Results[chosen.Id].Ok,
             "When the chosen pair stops passing, the other verified pair connects: " + engine.State + " / " + engine.Selected?.Name);
+        Check(fake.Probes == probes, "A saved verified fallback connects without starting a new strategy search");
 
         // адаптер не поднялся: sing-box и winws2 остановлены
         engine = ProxyEngine(out fake);
