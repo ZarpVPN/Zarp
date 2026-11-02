@@ -37,6 +37,21 @@ namespace Zarp.Core
         public readonly Xray Bridge;
         // последняя запущенная или подхваченная сессия идёт через мост: от этого зависит, чей журнал читать при неудаче
         bool _bridged;
+        ProcessExitWatcher _exitWatcher;
+
+        public virtual void WatchForExit(Action onExit)
+        {
+            StopWatching();
+            var executables = new List<string> { Box.Exe };
+            if (_bridged && Bridge != null) executables.Add(Bridge.Exe);
+            _exitWatcher = new ProcessExitWatcher(executables, onExit);
+        }
+
+        public virtual void StopWatching()
+        {
+            _exitWatcher?.Dispose();
+            _exitWatcher = null;
+        }
 
         /// <summary>Страница, по которой проверяется соединение. Подменяется только в тестах: настоящая ходила бы в интернет.</summary>
         internal string TraceUrl = "https://www.cloudflare.com/cdn-cgi/trace";
@@ -58,6 +73,7 @@ namespace Zarp.Core
 
         public virtual void Stop()
         {
+            StopWatching(); // штатное отключение не должно запускать восстановление
             // сначала адаптер: пока работает только мост, трафик уже никуда не идёт
             Box.Stop();
             Bridge?.Stop();
@@ -135,6 +151,7 @@ namespace Zarp.Core
         /// <summary>Составить конфигурацию, проверить её и запустить sing-box (а перед ним мост Xray, если он нужен). null - всё в порядке.</summary>
         public virtual async Task<Msg> StartAsync(ProxySession session, CancellationToken ct)
         {
+            StopWatching();
             string config = ProxyConfig.Build(session);
             var check = await Box.CheckAsync(config, ct).ConfigureAwait(false);
             if (!check.Ok)

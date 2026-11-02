@@ -19,6 +19,7 @@ namespace Zarp.Core
         static readonly Regex WindowsIpv6Tunnel = new Regex(
             @"\b(?:teredo|isatap|6to4|6-to-4|6over4)\b",
             RegexOptions.IgnoreCase);
+        static readonly Regex LanOverlay = new Regex(@"radmin|famatech|zerotier|tailscale", RegexOptions.IgnoreCase);
 
         static readonly IPAddress[] RouteTargets =
         {
@@ -28,6 +29,9 @@ namespace Zarp.Core
 
         [DllImport("iphlpapi.dll", ExactSpelling = true)]
         static extern uint GetBestInterfaceEx([In] byte[] destination, out uint interfaceIndex);
+
+        [DllImport("iphlpapi.dll", ExactSpelling = true)]
+        static extern uint GetBestInterface(uint destination, out uint interfaceIndex);
 
         // Только чтение таблицы маршрутов Windows: пакеты не отправляются и настройки адаптеров не меняются.
         internal static int? BestInterface(IPAddress destination)
@@ -39,13 +43,20 @@ namespace Zarp.Core
                 BitConverter.GetBytes((ushort)(v6 ? 23 : 2)).CopyTo(address, 0); // Windows AF_INET6 / AF_INET
                 destination.GetAddressBytes().CopyTo(address, v6 ? 8 : 4);
                 if (v6) BitConverter.GetBytes((uint)destination.ScopeId).CopyTo(address, 24);
-                return GetBestInterfaceEx(address, out var index) == 0 && index > 0 ? (int?)index : null;
+                if (GetBestInterfaceEx(address, out var index) == 0 && index > 0) return (int)index;
+                // На IPv4 есть независимый API: сбой общего запроса не должен делать LAN-адаптер сторонним VPN.
+                if (!v6 && GetBestInterface(BitConverter.ToUInt32(destination.GetAddressBytes(), 0), out index) == 0 && index > 0)
+                    return (int)index;
+                return null;
             }
             catch (DllNotFoundException) { return null; }
             catch (EntryPointNotFoundException) { return null; }
         }
 
         internal static bool CarriesWarpTraffic(int ipv4Index, int ipv6Index, Func<IPAddress, int?> lookup)
+            => CarriesTraffic(ipv4Index, ipv6Index, lookup, true);
+
+        internal static bool CarriesTraffic(int ipv4Index, int ipv6Index, Func<IPAddress, int?> lookup, bool warnIfUnknown)
         {
             bool known = false;
             foreach (var destination in RouteTargets)
@@ -56,8 +67,11 @@ namespace Zarp.Core
                 int candidate = destination.AddressFamily == AddressFamily.InterNetworkV6 ? ipv6Index : ipv4Index;
                 if (candidate > 0 && route.Value == candidate) return true;
             }
-            return !known; // если таблицу прочитать не удалось, предупреждение остаётся консервативным
+            return !known && warnIfUnknown;
         }
+
+        internal static bool ShouldWarnAboutVpn(string name, string description, int ipv4Index, int ipv6Index,
+            Func<IPAddress, int?> lookup) => CarriesTraffic(ipv4Index, ipv6Index, lookup, !LanOverlay.IsMatch(name + " " + description));
 
         internal static bool IsForeignVpnAdapter(string name, string description, NetworkInterfaceType type,
             OperationalStatus status, IEnumerable<IPAddress> gateways)
@@ -91,7 +105,8 @@ namespace Zarp.Core
                         if (ni.Supports(NetworkInterfaceComponent.IPv4)) v4 = properties.GetIPv4Properties().Index;
                         if (ni.Supports(NetworkInterfaceComponent.IPv6)) v6 = properties.GetIPv6Properties().Index;
                         // Radmin и другие LAN-оверлеи могут быть активны, не забирая интернет-трафик WARP.
-                        if (CarriesWarpTraffic(v4, v6, BestInterface)) res.Add($"{ni.Name} ({ni.Description})");
+                        // Для LAN-оверлея требуется подтверждение маршрутом: наличие адаптера само по себе не означает VPN в интернет.
+                        if (ShouldWarnAboutVpn(ni.Name, ni.Description, v4, v6, BestInterface)) res.Add($"{ni.Name} ({ni.Description})");
                     }
                     catch (NetworkInformationException) { } // исчезнувший адаптер не отменяет проверку остальных
                 }

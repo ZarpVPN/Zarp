@@ -38,6 +38,7 @@ namespace Zarp.Core
 
         /// <summary>Вызывается при любом изменении State/Detail/прогресса (из фонового потока).</summary>
         public event Action Changed;
+        public event Action ProxyProcessExited;
         /// <summary>Нужно разрешение пользователя добавить исключение антивируса. Возвращает true, если можно.</summary>
         public Func<string, bool> AskAntivirusExclusion;
         /// <summary>
@@ -79,6 +80,17 @@ namespace Zarp.Core
         CancellationTokenSource _observation;
         /// <summary>Работающее подключение через собственный сервер (null, если его нет).</summary>
         ProxySession _proxy;
+        Strategy _proxyRecoveryStrategy;
+        int _proxyRecoveryAttempts, _proxyProbeFailures;
+        DateTime _proxyRetryAt;
+        internal int ProxyRecoveryTimeoutMs = 15000;
+        public int? ProxyRecoveryDelayMs => _proxyRecoveryStrategy == null || _proxyRecoveryAttempts >= 3 || IsBusy ? (int?)null
+            : Math.Max(1, (int)Math.Ceiling((_proxyRetryAt - DateTime.UtcNow).TotalMilliseconds));
+        readonly Dictionary<string, TestResult> _scanResults = new Dictionary<string, TestResult>();
+
+        /// <summary>Последняя проверка для таблицы, включая проверки через сторонний VPN, не заменяющие сохранённые результаты.</summary>
+        public TestResult ResultFor(string id) => _scanResults.TryGetValue(id, out var recent) ? recent
+            : Config.Results.TryGetValue(id, out var saved) ? saved : null;
         /// <summary>Адреса серверов, разрешённые в текущей операции: имя каждого сервера разрешается один раз (серверов много, если это подписка, а пар ещё больше).</summary>
         readonly Dictionary<string, string> _proxyAddresses = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         /// <summary>Имена, которые не разрешились в текущей операции: каждая пара с таким сервером не должна ждать DNS заново.</summary>
@@ -159,6 +171,8 @@ namespace Zarp.Core
             }
             foreach (var id in Config.Results.Keys.Where(id => Strategies.All(s => s.Id != id)).ToList())
                 Config.Results.Remove(id);
+            foreach (var id in _scanResults.Keys.Where(id => Strategies.All(s => s.Id != id)).ToList())
+                _scanResults.Remove(id);
         }
 
         /// <summary>
@@ -188,6 +202,8 @@ namespace Zarp.Core
             Config.ProxyUri = proxyUri;
             if (changed)
             {
+                ClearProxyRecovery();
+                _scanResults.Clear();
                 Config.Results.Clear();
                 Config.SelectedStrategyId = null;
             }
@@ -263,11 +279,16 @@ namespace Zarp.Core
         public void Cancel()
         {
             try { _cts?.Cancel(); } catch (ObjectDisposedException) { }
+            if (_proxyRecoveryStrategy != null)
+            {
+                ClearProxyRecovery();
+                try { _observation?.Cancel(); } catch (ObjectDisposedException) { }
+            }
         }
 
         // ------------------------------------------------------------------ сценарии верхнего уровня
 
-        /// <summary>Главная кнопка: если стратегия уже выбрана - подключиться, иначе найти лучшую и подключиться.</summary>
+        /// <summary>Главная кнопка: подключиться с сохранённой стратегией или первой, прошедшей две проверки.</summary>
         public Task ConnectAsync() => Run(async ct =>
         {
             if (!await PrepareAsync(ct, searching: Selected == null)) return;
@@ -293,7 +314,7 @@ namespace Zarp.Core
                 }
                 Log.Write(L.T("log.verifiedFailed"));
             }
-            await SearchAndApplyAsync(Candidates, QuickStopAfter, "log.searchQuick", ct);
+            await SearchAndApplyAsync(Candidates, 1, "log.searchQuick", ct, connectFirst: true);
         });
 
         /// <summary>Быстрый поиск останавливается после стольких рабочих стратегий.</summary>
@@ -370,14 +391,27 @@ namespace Zarp.Core
             finally { _busy.Release(); }
         }
 
-        public async Task MonitorAsync()
+        public async Task MonitorAsync(bool checkTraffic = true, bool processExited = false)
         {
-            if (_stopping || (!ProxyMode && !Warp.Installed) || !await _busy.WaitAsync(0)) return;
+            // Вызов без сетевого замера приходит от события завершения или отложенной повторной попытки.
+            if (!checkTraffic && (!ProxyMode || (_proxy == null && _proxyRecoveryStrategy == null))) return;
+            if (_stopping || (!ProxyMode && !Warp.Installed)) return;
+            if (!await _busy.WaitAsync(0))
+            {
+                if (!processExited || _proxyRecoveryStrategy != null) return; // запоздалое событие не отменяет уже начатое восстановление
+                try { _observation?.Cancel(); } catch (ObjectDisposedException) { }
+                try { await _busy.WaitAsync(_lifetime.Token); }
+                catch (OperationCanceledException) { return; }
+            }
             var observation = CancellationTokenSource.CreateLinkedTokenSource(_lifetime.Token);
             _observation = observation;
             try
             {
-                if (!_stopping) await ObserveConnectionAsync(observation.Token);
+                if (!_stopping)
+                {
+                    await ObserveConnectionAsync(observation.Token, checkTraffic);
+                    if (processExited && _proxyRecoveryStrategy != null) await RecoverProxyAsync(observation.Token);
+                }
             }
             catch (OperationCanceledException) when (observation.IsCancellationRequested) { }
             catch (Exception e) { Log.Write(L.T("log.error", e.Message)); Set(EngineState.Unknown, M("detail.error", e.Message)); }
@@ -399,8 +433,13 @@ namespace Zarp.Core
         }
 
         /// <summary>Состояние подключения через собственный сервер: процессы sing-box и winws2 живы и сервер отвечает.</summary>
-        async Task ObserveProxyAsync(CancellationToken ct)
+        async Task ObserveProxyAsync(CancellationToken ct, bool checkTraffic = true)
         {
+            if (_proxyRecoveryStrategy != null)
+            {
+                await RecoverProxyAsync(ct);
+                return;
+            }
             if (_proxy == null)
             {
                 // sing-box мог остаться от прошлого запуска Zarp; серверов может быть несколько (подписка), поэтому спрашиваем каждый, выбранный первым
@@ -412,6 +451,7 @@ namespace Zarp.Core
                     if (_proxy == null) continue;
                     var pair = AdoptedPair(server);
                     if (pair != null && Config.SelectedStrategyId != pair.Id) { Config.SelectedStrategyId = pair.Id; Config.Save(); }
+                    WatchProxyExit();
                     break;
                 }
             }
@@ -423,12 +463,13 @@ namespace Zarp.Core
             }
             if (_proxy == null || !Proxy.Intact)
             {
-                bool lost = _proxy != null && State == EngineState.Connected;
+                bool lost = _proxy != null;
                 bool bridge = _proxy != null && Proxy.BridgeLost; // sing-box жив, а мост Xray пропал
+                if (lost) QueueProxyRecovery(_activeStrategy ?? Selected);
                 _proxy = null;
                 if (lost) Log.Write(L.T(bridge ? "log.xrayStopped" : "log.singboxStopped"));
                 // от разрушенного подключения не должно оставаться половины: адаптер без моста забрал бы весь трафик и никуда его не отправил
-                if (Proxy.Running) Proxy.Stop();
+                if (lost || Proxy.Running) Proxy.Stop();
                 // без туннеля winws2 незачем: он держал бы перехват соединения с сервером
                 if (_activeStrategy != null) Zapret.Stop();
                 _activeStrategy = null;
@@ -449,21 +490,96 @@ namespace Zarp.Core
                 }
                 if (_activeStrategy == null) _activeStrategy = pairInUse;
             }
+            if (!checkTraffic) return;
             var measure = await Proxy.MeasureAsync(_proxy, 1, ProxyTimeoutMs(), ct);
             ct.ThrowIfCancellationRequested();
             if (!measure.Ok)
             {
+                if (++_proxyProbeFailures >= 2)
+                {
+                    QueueProxyRecovery(pairInUse);
+                    await StopAllAsync();
+                }
                 Set(EngineState.Unknown, M("err.proxyNoTraffic"));
                 return;
             }
+            _proxyProbeFailures = 0;
             Set(EngineState.Connected, DescribeSelected());
         }
 
-        async Task ObserveConnectionAsync(CancellationToken ct)
+        void ClearProxyRecovery()
+        {
+            _proxyRecoveryStrategy = null;
+            _proxyRecoveryAttempts = _proxyProbeFailures = 0;
+        }
+
+        void WatchProxyExit()
+        {
+            var session = _proxy;
+            Proxy.WatchForExit(() =>
+            {
+                if (!_stopping && ReferenceEquals(_proxy, session)) ProxyProcessExited?.Invoke();
+            });
+        }
+
+        void QueueProxyRecovery(Strategy strategy)
+        {
+            _proxyRecoveryStrategy = strategy;
+            _proxyRecoveryAttempts = _proxyProbeFailures = 0;
+            _proxyRetryAt = DateTime.UtcNow;
+        }
+
+        async Task RecoverProxyAsync(CancellationToken ct)
+        {
+            // Небольшая пауза даёт Windows закончить смену интерфейсов Happ. После трёх неудач ждём ручного подключения.
+            if (_proxyRecoveryAttempts >= 3 || DateTime.UtcNow < _proxyRetryAt) return;
+            var strategy = Candidates.FirstOrDefault(s => s.Id == _proxyRecoveryStrategy.Id);
+            if (strategy == null)
+            {
+                ClearProxyRecovery();
+                Set(EngineState.Idle, M("detail.disconnected"));
+                return;
+            }
+            _proxyRecoveryAttempts++;
+            _proxyAddresses.Clear();
+            _proxyResolveFailures.Clear();
+            bool connected = false;
+            try
+            {
+                using (var attempt = CancellationTokenSource.CreateLinkedTokenSource(ct))
+                {
+                    attempt.CancelAfter(ProxyRecoveryTimeoutMs);
+                    connected = await ApplyAsync(strategy, attempt.Token, recovering: true);
+                }
+            }
+            catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+            {
+                // Истёк срок одной попытки: это повод повторить, а не ручная отмена восстановления.
+                Log.Write(L.T("err.timeout", ProxyRecoveryTimeoutMs / 1000));
+                await TryStopAllAsync();
+            }
+            catch (OperationCanceledException)
+            {
+                ClearProxyRecovery();
+                bool stopped = await TryStopAllAsync();
+                Set(stopped ? EngineState.Idle : EngineState.Unknown, M("detail.cancelled"));
+                throw;
+            }
+            catch (Exception e)
+            {
+                Log.Write(L.T("log.error", e.Message));
+                await TryStopAllAsync();
+            }
+            if (connected) return; // ApplyProxyAsync сбросил состояние восстановления
+            _proxyRetryAt = DateTime.UtcNow.AddSeconds(_proxyRecoveryAttempts);
+            Set(EngineState.Unknown, M("detail.connectFailed"));
+        }
+
+        async Task ObserveConnectionAsync(CancellationToken ct, bool checkTraffic = true)
         {
             if (ProxyMode)
             {
-                await ObserveProxyAsync(ct);
+                await ObserveProxyAsync(ct, checkTraffic);
                 return;
             }
             var (status, reason) = await Warp.StatusAsync(ct);
@@ -604,6 +720,7 @@ namespace Zarp.Core
             try
             {
                 if (disconnect) await StopAllAsync();
+                else Proxy.StopWatching();
             }
             finally { _busy.Release(); }
         }
@@ -614,7 +731,7 @@ namespace Zarp.Core
             _stopping = true;
             _lifetime.Cancel();
             Cancel();
-            if (!Config.DisconnectOnExit) return;
+            if (!Config.DisconnectOnExit) { Proxy.StopWatching(); return; }
             // Продолжение не зависит от UI. У ОС остаётся право завершить процесс по своему таймауту.
             var cleanup = Task.Run(async () =>
             {
@@ -642,6 +759,7 @@ namespace Zarp.Core
             if (_stopping) { _busy.Release(); return; }
             _cts = new CancellationTokenSource();
             _foreignVpn = false;
+            ClearProxyRecovery(); // ручная операция, в том числе отключение, отменяет фоновое восстановление
             try
             {
                 await body(_cts.Token);
@@ -1012,9 +1130,10 @@ namespace Zarp.Core
         }
 
         /// <param name="stopAfter">Остановить перебор после стольких рабочих стратегий; 0 - проверить все.</param>
-        async Task SearchAndApplyAsync(List<Strategy> list, int stopAfter, string logKey, CancellationToken ct)
+        async Task SearchAndApplyAsync(List<Strategy> list, int stopAfter, string logKey, CancellationToken ct, bool connectFirst = false)
         {
             bool isolate = Config.IsolateTests;
+            bool connected = false;
             int candidates = 0, confirmedNow = 0;
 
             Log.Write(L.T(logKey, list.Count, stopAfter));
@@ -1029,6 +1148,7 @@ namespace Zarp.Core
                     ct.ThrowIfCancellationRequested();
                     Set(EngineState.Searching, M("detail.testing", ProgressDone + 1, list.Count, s));
                     var r = await TestAsync(s, ct, isolate);
+                    _scanResults[s.Id] = r;
                     ProgressDone++;
                     Log.Write("  " + (r.Ok
                         ? L.T("log.testOk", s.Name, r.ConnectMs, r.PingMs)
@@ -1052,24 +1172,36 @@ namespace Zarp.Core
                                 EndpointReused = r.EndpointReused || r2.EndpointReused,
                                 Independent = isolate && !_foreignVpn && !r.EndpointReused && !r2.EndpointReused && r.Endpoint != r2.Endpoint,
                             };
+                            _scanResults[s.Id] = Config.Results[s.Id];
                             Log.Write("  " + L.T("log.recheckOk", s.Name, r2.ConnectMs, r2.PingMs));
                         }
                         else
                         {
                             r2.Rechecked = true;
+                            _scanResults[s.Id] = r2;
                             if (!_foreignVpn) Config.Results[s.Id] = r2;
                             Log.Write("  " + L.T("log.testFail", s.Name, r2.DisplayError));
                         }
                     }
                     else if (!_foreignVpn) Config.Results[s.Id] = r;
                     Config.Save();
-                    if (stopAfter > 0 && confirmedNow >= stopAfter) break;
+                    Changed?.Invoke();
+                    if (connectFirst && _scanResults[s.Id].Confirmed)
+                    {
+                        // Вернуть автоматический эндпоинт до подключения; после успеха его уже нельзя сбрасывать.
+                        if (!ProxyMode && (isolate || EndpointList().Count > 0) && !await Warp.SetEndpointAsync(null, ct))
+                            throw new IOException(L.T("err.endpoint"));
+                        connected = await ApplyFirstWorkingAsync(new[] { s }, ct);
+                        if (connected) return;
+                        continue; // проверенная пара не подключилась: ищем следующую, а не заканчиваем поиск
+                    }
+                    if (!connectFirst && stopAfter > 0 && confirmedNow >= stopAfter) break;
                 }
             }
             finally
             {
                 // вернуть WARP автоматический выбор эндпоинта
-                if (!ProxyMode && (isolate || EndpointList().Count > 0) && !await Warp.SetEndpointAsync(null))
+                if (!connected && !ProxyMode && (isolate || EndpointList().Count > 0) && !await Warp.SetEndpointAsync(null))
                     throw new IOException(L.T("err.endpoint"));
             }
 
@@ -1090,7 +1222,7 @@ namespace Zarp.Core
                 Log.Write(candidates > 0
                     ? L.T("log.candidatesFailed")
                     : L.T("log.noneWorked", StrategyCatalog.CustomFileName));
-                Set(EngineState.Idle, M("detail.notFound"));
+                Set(EngineState.Idle, M(connectFirst && confirmedNow > 0 ? "detail.foundButFailed" : "detail.notFound"));
                 return;
             }
 
@@ -1133,15 +1265,16 @@ namespace Zarp.Core
             var failed = new TestResult { StrategyId = s.Id, When = DateTime.Now, Ok = false };
             failed.Fail(M("result.applyFailed"));
             Config.Results[s.Id] = failed;
+            _scanResults[s.Id] = failed;
             Config.Save();
         }
 
         /// <summary>Подключиться с заданной стратегией.</summary>
-        async Task<bool> ApplyAsync(Strategy s, CancellationToken ct)
+        async Task<bool> ApplyAsync(Strategy s, CancellationToken ct, bool recovering = false)
         {
             Set(EngineState.Connecting, M("detail.connectingTo", s));
             Log.Write(L.T("log.connectingWith", s.Name));
-            if (s.IsProxy) return await ApplyProxyAsync(s, ct);
+            if (s.IsProxy) return await ApplyProxyAsync(s, ct, recovering);
 
             await Warp.DisconnectAsync(ct);
             await Warp.SetTransportAsync(s.Transport, ct);
@@ -1367,7 +1500,7 @@ namespace Zarp.Core
         /// неработающий сервер не должен забрать весь трафик, а после этого sing-box поднимается заново уже с виртуальным адаптером Zarp.
         /// winws2 остаётся включённым, пока работает туннель: каждое новое соединение с сервером проходит DPI только с ним.
         /// </summary>
-        async Task<bool> ApplyProxyAsync(Strategy s, CancellationToken ct)
+        async Task<bool> ApplyProxyAsync(Strategy s, CancellationToken ct, bool recovering = false)
         {
             await StopAllAsync();
             bool Fail(Msg why)
@@ -1381,24 +1514,28 @@ namespace Zarp.Core
                 return false;
             }
 
-            ProxySession probe;
-            try { probe = await NewProxySessionAsync(s.Profile, tun: false, ct); }
+            ProxySession session;
+            try { session = await NewProxySessionAsync(s.Profile, tun: recovering, ct); }
             catch (IOException e) { return Fail(M("err.proxyFailed", e.Message)); }
-            var err = await StartZapretAsync(s, probe, ct);
+            var err = await StartZapretAsync(s, session, ct);
             if (err != null)
             {
                 Log.Write(err.ToString());
                 Set(EngineState.Idle, M("detail.winwsFailed"));
                 return false;
             }
-            err = await Proxy.StartAsync(probe, ct);
-            if (err != null) return Fail(err);
-            var check = await Proxy.MeasureAsync(probe, 1, ProxyTimeoutMs() * 2, ct);
-            if (!check.Ok) LogProxyDetail(check);
-            Proxy.Stop();
-            if (!check.Ok) return Fail(M("err.proxyNoTraffic"));
-
-            var session = await NewProxySessionAsync(s.Profile, tun: true, ct);
+            ProxyMeasure check = null;
+            if (!recovering)
+            {
+                err = await Proxy.StartAsync(session, ct);
+                if (err != null) return Fail(err);
+                check = await Proxy.MeasureAsync(session, 1, ProxyTimeoutMs() * 2, ct);
+                if (!check.Ok) LogProxyDetail(check);
+                Proxy.Stop();
+                if (!check.Ok) return Fail(M("err.proxyNoTraffic"));
+                session = await NewProxySessionAsync(s.Profile, tun: true, ct);
+            }
+            // Сохранённая пара уже работала: при восстановлении достаточно одного запуска с адаптером.
             err = await Proxy.StartAsync(session, ct);
             if (err != null) return Fail(err);
             if (!await Proxy.WaitAdapterAsync(ct)) return Fail(M("err.singboxAdapter"));
@@ -1409,7 +1546,9 @@ namespace Zarp.Core
             ct.ThrowIfCancellationRequested();
             _proxy = session;
             _activeStrategy = s;
-            Log.Write(L.T("log.proxyConnected", check.FirstMs, done.PingMs, s.Profile.Endpoint));
+            ClearProxyRecovery();
+            WatchProxyExit();
+            Log.Write(L.T("log.proxyConnected", check?.FirstMs ?? done.FirstMs, done.PingMs, s.Profile.Endpoint));
             Set(EngineState.Connected, M("detail.strategy", s));
             return true;
         }

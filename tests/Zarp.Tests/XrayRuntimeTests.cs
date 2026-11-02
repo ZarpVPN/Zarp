@@ -643,7 +643,7 @@ static partial class Program
             "A vanished bridge is named and the adapter that was left without it is removed: " + engine.State + " " + engine.Detail);
         fake.BridgeDied = false;
         await engine.MonitorAsync();
-        Check(engine.State == EngineState.Idle && engine.Detail == L.T("detail.disconnected"), "The next observation says disconnected: " + engine.Detail);
+        Check(engine.State == EngineState.Connected, "The next observation recovers the bridge without a preliminary delay: " + engine.Detail);
 
         // а когда исчез sing-box, виноват он, даже если мост ещё жив
         engine = ProxyEngine(out fake, link);

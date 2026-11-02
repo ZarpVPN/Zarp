@@ -25,6 +25,7 @@ namespace Zarp.UI
         readonly ContextMenuStrip _languageMenu = new ContextMenuStrip();
         readonly NotifyIcon _tray = new NotifyIcon();
         readonly Timer _monitor = new Timer { Interval = 15000 };
+        readonly Timer _recovery = new Timer();
         readonly ToolStripMenuItem _trayOpen = new ToolStripMenuItem();
         readonly ToolStripMenuItem _trayToggle = new ToolStripMenuItem();
         readonly ToolStripMenuItem _traySettings = new ToolStripMenuItem();
@@ -65,6 +66,7 @@ namespace Zarp.UI
             ApplyTexts();
 
             _engine.Changed += OnEngineChanged;
+            _engine.ProxyProcessExited += OnProxyProcessExited;
             _engine.AskAntivirusExclusion = AskExclusion;
             _engine.AskContinueWithVpn = AskVpn;
             _engine.AskInstallWarp = AskInstallWarp;
@@ -77,9 +79,29 @@ namespace Zarp.UI
                 try { await _engine.MonitorAsync(); }
                 finally { _monitoring = false; }
             };
+            _recovery.Tick += async (s, e) =>
+            {
+                _recovery.Stop();
+                if (_exiting) return;
+                await _engine.MonitorAsync(checkTraffic: false);
+                ScheduleRecovery();
+            };
         }
 
-        void OnEngineChanged() => QueueUi(UpdateUi);
+        void OnEngineChanged() => QueueUi(() => { UpdateUi(); ScheduleRecovery(); });
+        void OnProxyProcessExited() => QueueUi(async () =>
+        {
+            if (!_exiting) await _engine.MonitorAsync(checkTraffic: false, processExited: true);
+        });
+        void ScheduleRecovery()
+        {
+            _recovery.Stop();
+            if (_exiting) return;
+            var delay = _engine.ProxyRecoveryDelayMs;
+            if (!delay.HasValue) return;
+            _recovery.Interval = delay.Value;
+            _recovery.Start();
+        }
         void OnLogLine(string line) => QueueUi(() => AppendLog(line));
         void QueueUi(Action action)
         {
@@ -413,6 +435,7 @@ namespace Zarp.UI
             {
                 _exiting = _exitComplete = true;
                 _monitor.Stop();
+                _recovery.Stop();
                 _engine.ShutdownForSessionEnd();
                 e.Cancel = false;
                 base.OnFormClosing(e);
@@ -473,6 +496,7 @@ namespace Zarp.UI
             if (_exiting) return;
             _exiting = true;
             _monitor.Stop();
+            _recovery.Stop();
             if (_closePrompt != null) _closePrompt.DialogResult = DialogResult.Cancel;
             Hide();
             _tray.Visible = false;
@@ -503,11 +527,13 @@ namespace Zarp.UI
             {
                 L.Changed -= ApplyTexts;
                 _engine.Changed -= OnEngineChanged;
+                _engine.ProxyProcessExited -= OnProxyProcessExited;
                 Log.Line -= OnLogLine;
                 if (_engine.AskAntivirusExclusion == AskExclusion) _engine.AskAntivirusExclusion = null;
                 if (_engine.AskContinueWithVpn == AskVpn) _engine.AskContinueWithVpn = null;
                 if (_engine.AskInstallWarp == AskInstallWarp) _engine.AskInstallWarp = null;
                 _monitor.Dispose();
+                _recovery.Dispose();
                 _tray.ContextMenuStrip?.Dispose();
                 _tray.Dispose();
                 _tips.Dispose();

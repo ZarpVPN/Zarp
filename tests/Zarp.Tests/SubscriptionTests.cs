@@ -492,10 +492,10 @@ static partial class Program
         Check(twice.Strategies.Count == 4 && twice.Strategies.Select(s => s.Id).Distinct().Count() == 4 && ServerNames(twice).SequenceEqual(new[] { "Alpha", "Beta" }),
             "A link repeated in the saved list is one server: " + string.Join(",", twice.Strategies.Select(s => s.Name)));
 
-        // подключение без выбранной пары: проверяются пары по порядку до нужного числа рабочих, лучшая по времени и пингу берётся
+        // явный быстрый поиск: проверяются пары по порядку до нужного числа рабочих, лучшая по времени и пингу берётся
         var timing = new Dictionary<string, int[]> { ["a.example"] = new[] { 300, 90 }, ["b.example"] = new[] { 100, 30 }, ["c.example"] = new[] { 200, 10 } };
         fake.Measure = s => s.Tun ? new ProxyMeasure { Ok = true, FirstMs = 1, PingMs = 1 } : new ProxyMeasure { Ok = true, FirstMs = timing[s.Profile.Host][0], PingMs = timing[s.Profile.Host][1] };
-        await engine.ConnectAsync();
+        await engine.SearchAsync(false);
         var beta = PairOf(engine, "t-split", "Beta");
         Check(engine.State == EngineState.Connected && engine.Selected == beta && engine.Config.SelectedStrategyId == beta.Id, "The best of the verified pairs is connected and remembered: " + engine.State + " / " + engine.Selected?.Name);
         Check(engine.Config.Results.Keys.OrderBy(k => k).SequenceEqual(new[] { "t-split@" + ids[0], "t-split@" + ids[1], "t-split@" + ids[2] }.OrderBy(k => k)) && engine.Config.Results.Values.All(r => r.Ok && r.Confirmed),
@@ -578,7 +578,7 @@ static partial class Program
 
         // свежий список не обновляется при подключении: сети не нужно
         var engine = SubscriptionEngine(out var fake, first, DateTime.UtcNow.AddHours(-1), http);
-        await engine.ConnectAsync();
+        await engine.SearchAsync(false); // сохраняем три пары для проверки сохранности результатов после обновления
         Check(http.Requests.Count == 0 && ServerNames(engine).Count == 2 && engine.State == EngineState.Connected, "A fresh list is used as it is: requests " + http.Requests.Count);
 
         // старше срока: обновляется при подключении, пропавший сервер и его результаты исчезают, новые появляются

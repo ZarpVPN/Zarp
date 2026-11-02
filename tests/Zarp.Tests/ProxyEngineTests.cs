@@ -32,7 +32,10 @@ static partial class Program
         public override bool Running => IsRunning;
         public override bool Intact => IsRunning && !BridgeDied;
         public override bool BridgeLost => IsRunning && BridgeDied;
-        public override void Stop() { Stops++; IsRunning = false; }
+        public Action ExitNotification;
+        public override void WatchForExit(Action onExit) => ExitNotification = onExit;
+        public override void StopWatching() => ExitNotification = null;
+        public override void Stop() { StopWatching(); Stops++; IsRunning = false; }
         public override bool Prepare() => true;
         public override bool PrepareBridge() { BridgePrepared++; return BridgeResult(); }
         public override ProxySession NewSession(ProxyProfile profile) => new ProxySession { Profile = profile, Port = 18080, User = "zarp", Password = "pw" };
@@ -57,10 +60,13 @@ static partial class Program
         public int Probes, Measures;
         /// <summary>Ответ на первый запрос; без него - тот же, что у замера.</summary>
         public Func<ProxySession, ProxyMeasure> Probe;
-        public override Task<ProxyMeasure> MeasureAsync(ProxySession session, int samples, int timeoutMs, CancellationToken ct) { Measures++; return Task.FromResult(Measure(session)); }
+        public Func<ProxySession, CancellationToken, Task<ProxyMeasure>> MeasureTask;
+        public override Task<ProxyMeasure> MeasureAsync(ProxySession session, int samples, int timeoutMs, CancellationToken ct)
+        { Measures++; return MeasureTask != null ? MeasureTask(session, ct) : Task.FromResult(Measure(session)); }
         public override Task<ProxyMeasure> ProbeAsync(ProxySession session, int timeoutMs, CancellationToken ct) { Probes++; return Task.FromResult((Probe ?? Measure)(session)); }
         public override Task<bool> WaitAdapterAsync(CancellationToken ct) => Task.FromResult(Adapter);
-        public override Task<bool> CheckTunnelAsync(int timeoutMs, CancellationToken ct) => Task.FromResult(TunnelOk);
+        public int TunnelChecks;
+        public override Task<bool> CheckTunnelAsync(int timeoutMs, CancellationToken ct) { TunnelChecks++; return Task.FromResult(TunnelOk); }
         public override string LastError() => null;
         /// <summary>Подхват по серверу (если серверов несколько); без него любой сервер получает AdoptResult.</summary>
         public Func<ProxyProfile, ProxySession> AdoptFor;
@@ -160,9 +166,9 @@ static partial class Program
         await engine.MonitorAsync();
         Check(engine.State == EngineState.Unknown && engine.Detail == L.T("detail.singboxFailed"), "A vanished sing-box is reported: " + engine.State + " " + engine.Detail);
         await engine.MonitorAsync();
-        Check(engine.State == EngineState.Idle && engine.Detail == L.T("detail.disconnected"), "The next observation, with nothing running, says disconnected: " + engine.Detail);
+        Check(engine.State == EngineState.Connected, "The next observation immediately recovers the lost connection: " + engine.Detail);
         await engine.MonitorAsync();
-        Check(engine.State == EngineState.Idle, "An idle state is left alone");
+        Check(engine.State == EngineState.Connected, "The recovered connection stays connected");
 
         // потерянный туннель забирает с собой и winws2: он перехватывал бы соединение с сервером впустую
         await engine.ConnectAsync();

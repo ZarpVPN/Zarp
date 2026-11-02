@@ -51,6 +51,15 @@ static partial class Program
         Add(nameof(TestConfig), TestConfig);
         Add(nameof(TestVpnDetection), TestVpnDetection);
         Add(nameof(TestVpnRouteDetection), TestVpnRouteDetection);
+        Add(nameof(TestLanOverlayWarning), TestLanOverlayWarning);
+        Add(nameof(TestFirstWorkingConnectAsync), () => Wait(TestFirstWorkingConnectAsync));
+        Add(nameof(TestScanResultVisibilityAsync), () => Wait(TestScanResultVisibilityAsync));
+        Add(nameof(TestProxyRecoveryAsync), () => Wait(TestProxyRecoveryAsync));
+        Add(nameof(TestProxyRecoveryCancellationAsync), () => Wait(TestProxyRecoveryCancellationAsync));
+        Add(nameof(TestProcessExitRecovery), TestProcessExitRecovery);
+        Add(nameof(TestProcessExitNotifications), TestProcessExitNotifications);
+        Add(nameof(TestProcessExitDuringTrafficCheckAsync), () => Wait(TestProcessExitDuringTrafficCheckAsync));
+        Add(nameof(TestProxyRecoveryDeadlineAsync), () => Wait(TestProxyRecoveryDeadlineAsync));
         Add(nameof(TestWarpRegistrationRecoveryAsync), () => Wait(TestWarpRegistrationRecoveryAsync));
         Add(nameof(TestWarpRegistrationFailuresAsync), () => Wait(TestWarpRegistrationFailuresAsync));
         Add(nameof(TestWarpRegistrationApiConfig), TestWarpRegistrationApiConfig);

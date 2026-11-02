@@ -367,7 +367,7 @@ namespace Zarp.UI
             _list.Items.Clear();
             foreach (var s in _engine.Candidates)
             {
-                _engine.Config.Results.TryGetValue(s.Id, out var r);
+                var r = _engine.ResultFor(s.Id);
                 bool current = s.Id == _engine.Config.SelectedStrategyId;
                 var item = new ListViewItem(new[]
                 {
