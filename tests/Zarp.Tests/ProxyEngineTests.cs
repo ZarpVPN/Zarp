@@ -248,7 +248,7 @@ static partial class Program
 
         // winws2 не запустился: пара не проходит со своей причиной, sing-box для неё не запускается
         engine = ProxyEngine(out fake);
-        File.WriteAllText(engine.Zapret.Exe, "this is not a program"); // cmd не сможет её запустить
+        File.Copy(FailingWinws(), engine.Zapret.Exe, true);
         await engine.ConnectAsync();
         Check(engine.State == EngineState.Idle && fake.Started.Count == 0 && engine.Strategies.All(s => !engine.Config.Results[s.Id].Ok && engine.Config.Results[s.Id].ErrorText.Contains("winws2")),
             "A pair whose winws2 does not start fails with that reason and sing-box is not started: " + string.Join(" | ", engine.Config.Results.Values.Select(r => r.ErrorText)));
@@ -259,7 +259,7 @@ static partial class Program
         await engine.ConnectAsync();
         Check(engine.State == EngineState.Connected, "Setup: connected");
         await engine.DisconnectAsync();
-        File.WriteAllText(engine.Zapret.Exe, "this is not a program");
+        File.Copy(FailingWinws(), engine.Zapret.Exe, true);
         fake.Started.Clear();
         engine.Config.Results.Clear(); // выбранная пара останется, а результатов не будет: подключение идёт с выбранной
         await engine.UseStrategyAsync(engine.Selected);

@@ -487,6 +487,13 @@ static partial class Program
         Check(engine.Strategies.Select(s => s.Id).SequenceEqual(new[] { "t-split@" + ids[0], "t-split@" + ids[1], "t-split@" + ids[2], "t-disorder@" + ids[0], "t-disorder@" + ids[1], "t-disorder@" + ids[2] }),
             "The order of the search: a strategy against all servers, then the next strategy: " + string.Join(",", engine.Strategies.Select(s => s.Name)));
         Check(engine.Selected == null, "Nothing is chosen yet");
+        Check(engine.ApplyConnection("", true, SubUrl, ids[1]) && ServerNames(engine).SequenceEqual(new[] { "Beta" }),
+            "An explicit subscription selection limits the candidate pairs");
+        Check(engine.ApplyConnection("", false, SubUrl) && engine.ApplyConnection("", true, SubUrl)
+              && engine.Config.ProxyServerId == ids[1] && ServerNames(engine).SequenceEqual(new[] { "Beta" }),
+            "Switching through WARP keeps the subscription server selection");
+        Check(engine.ApplyConnection("", true, SubUrl, "") && ServerNames(engine).SequenceEqual(new[] { "Alpha", "Beta", "Gamma" }),
+            "Automatic selection restores all compatible subscription pairs");
         // в сохранённом списке (его могли править руками или записать другой версией) одна и та же ссылка не даёт двух серверов, а подпись в идентификатор не входит
         var twice = SubscriptionEngine(out var twin, new[] { ServerLink("a.example", "Alpha"), ServerLink("a.example", "Alpha again"), ServerLink("b.example", "Beta") });
         Check(twice.Strategies.Count == 4 && twice.Strategies.Select(s => s.Id).Distinct().Count() == 4 && ServerNames(twice).SequenceEqual(new[] { "Alpha", "Beta" }),
@@ -593,6 +600,20 @@ static partial class Program
             "Results of vanished servers are dropped, those that stay are kept");
         Check(engine.State == EngineState.Connected && engine.Selected != null && ServerName(engine.Selected) != "Alpha" && DateTime.UtcNow - engine.Subscriptions.Load(SubUrl).Updated < TimeSpan.FromMinutes(5), "The new list is saved and used");
 
+        await engine.DisconnectAsync();
+        foreach (bool manual in new[] { true, false })
+        {
+            engine.Subscriptions.Save(SubUrl, first, DateTime.UtcNow.AddDays(-3));
+            engine.ReloadStrategies();
+            var removed = PairOf(engine, "t-split", "Alpha");
+            int starts = fake.Started.Count;
+            if (manual) await engine.UseStrategyAsync(removed);
+            else await engine.TestStrategiesAsync(new[] { removed });
+            Check(engine.State == EngineState.Idle && fake.Started.Count == starts
+                  && engine.Detail == L.T("proxy.serverUnavailable"),
+                  "Manual use and test cannot start a server removed by preflight refresh");
+        }
+
         // обновить не удалось, а список есть: работаем со старым
         await engine.DisconnectAsync();
         engine.Subscriptions.Save(SubUrl, first, DateTime.UtcNow.AddDays(-3));
@@ -651,6 +672,13 @@ static partial class Program
         engine.Config.SelectedStrategyId = engine.Strategies[0].Id;
         engine.Config.Results[engine.Strategies[0].Id] = new TestResult { StrategyId = engine.Strategies[0].Id, Ok = true, Confirmed = true };
         Check(engine.ApplyConnection("", true, SubUrl) && ServerNames(engine).Count == 3 && engine.Config.SelectedStrategyId != null, "Applying the same address keeps results and the choice, and takes the saved list");
+        // Alpha was removed by the refresh above. Only a surviving pair may be restored.
+        var remembered = PairOf(engine, "t-split", "Beta").Id;
+        engine.Config.SelectedStrategyId = remembered;
+        engine.Config.Results[remembered] = new TestResult { StrategyId = remembered, Ok = true, Confirmed = true };
+        Check(engine.ApplyConnection("", false, SubUrl) && engine.ApplyConnection("", true, SubUrl)
+              && engine.Config.SelectedStrategyId == remembered && engine.Config.Results.ContainsKey(remembered),
+              "Mode switches restore the previous server selection and measurements");
         Check(engine.ApplyConnection("", true, "https://other.example/sub") && engine.Strategies.Count == 0 && engine.Config.SelectedStrategyId == null && engine.Config.Results.Count == 0, "Another address starts from nothing until it is loaded");
         Check(engine.ApplyConnection("", true, "trojan://s@single.example:443#One") && engine.Strategies.Count == 2 && ServerNames(engine).SequenceEqual(new[] { "One" }), "Back to a single link, named by its label");
         Log.Line -= sink;
@@ -852,11 +880,11 @@ static partial class Program
             Check(late.Requests == 1, "The load started");
             Task.Run(() => late.Gate.SetResult(Text(B64(ServerLink("a.example", "Alpha")))));
             var wait = System.Diagnostics.Stopwatch.StartNew();
-            while ((engine3.SubscriptionSnapshot(SubUrl) == null || queue.Count == 0) && wait.Elapsed.TotalSeconds < 10) Thread.Sleep(5);
-            Check(engine3.SubscriptionSnapshot(SubUrl) != null && queue.Count == 1, "The list arrived and its result waits for the window: " + queue.Count);
+            while (queue.Count == 0 && wait.Elapsed.TotalSeconds < 10) Thread.Sleep(5);
+            Check(engine3.SubscriptionSnapshot(SubUrl) == null && queue.Count == 1, "The list arrived and its result waits for the window: " + queue.Count);
         }
         queue.Drain(); // окна уже нет, когда оно получает ответ
-        Check(engine3.Config.ProxyUri == "" && !engine3.ProxyMode, "A window closed before it took the answer does not apply the settings: " + engine3.Config.ProxyUri);
+        Check(engine3.SubscriptionSnapshot(SubUrl) == null && engine3.Config.ProxyUri == "" && !engine3.ProxyMode, "A window closed before it took the answer does not apply the settings: " + engine3.Config.ProxyUri);
     }
 
     /// <summary>Контекст, который складывает продолжения в очередь и отдаёт их тесту, когда он решит.</summary>

@@ -242,6 +242,9 @@ endpoint.applies = Enregistrez pour la prochaine connexion. Changer de serveur o
 proxy.enable = Utiliser mon serveur au lieu de WARP
 proxy.hint = Collez un lien vless://, hysteria2:// (hy2://) ou trojan://, ou l’adresse https:// d’un abonnement (une liste de tels liens). TCP, WebSocket, gRPC, HTTPUpgrade, TLS (y compris ECH), VLESS Reality/Vision, VLESS sur XHTTP et Hysteria2 Salamander sont pris en charge. Les abonnements au format JSON ne sont pas pris en charge. Zarp teste chaque stratégie zapret2 avec chaque serveur et se connecte avec la meilleure paire.
 proxy.link = Lien de connexion
+proxy.server = Serveur
+proxy.automatic = Automatique
+proxy.serverUnavailable = Le serveur sélectionné est indisponible
 proxy.invalid = Lien invalide ou non pris en charge. Vérifiez adresse, port, identifiants et transport.
 proxy.scheme = Le lien doit commencer par vless://, trojan:// ou hysteria2:// (hy2://), ou être l’adresse https:// d’un abonnement.
 proxy.param = Paramètre du lien non pris en charge : {0}.
@@ -408,3 +411,4 @@ log.warpRegistrationProtectedFailed = WARP n’a pas pu s’enregistrer avec les
 # ---- checks of the adapter and leftovers of an earlier run
 err.tunNoTraffic = L’adaptateur Zarp est actif, mais aucun trafic ne le traverse
 log.singboxOrphan = Un sing-box d’une exécution précédente tourne encore et Zarp ne peut pas le reprendre : arrêt.
+update.download = Télécharger Zarp {0}

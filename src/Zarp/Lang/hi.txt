@@ -242,6 +242,9 @@ endpoint.applies = सहेजने पर अगले कनेक्शन 
 proxy.enable = WARP की जगह अपना सर्वर उपयोग करें
 proxy.hint = vless://, hysteria2:// (hy2://) या trojan:// लिंक, या सब्सक्रिप्शन का https:// पता (ऐसे लिंकों की सूची) पेस्ट करें। TCP, WebSocket, gRPC, HTTPUpgrade, TLS (ECH सहित), VLESS Reality/Vision, XHTTP पर VLESS और Hysteria2 Salamander समर्थित हैं। JSON प्रारूप के सब्सक्रिप्शन समर्थित नहीं हैं। Zarp हर सर्वर के साथ हर zapret2 रणनीति को परखता है और सबसे अच्छी जोड़ी से कनेक्ट करता है।
 proxy.link = कनेक्शन लिंक
+proxy.server = सर्वर
+proxy.automatic = स्वचालित
+proxy.serverUnavailable = चुना गया सर्वर उपलब्ध नहीं है
 proxy.invalid = अमान्य या असमर्थित लिंक। पता, पोर्ट, क्रेडेंशियल और ट्रांसपोर्ट जाँचें।
 proxy.scheme = लिंक vless://, trojan:// या hysteria2:// (hy2://) से शुरू होना चाहिए, या सब्सक्रिप्शन का https:// पता होना चाहिए।
 proxy.param = लिंक का यह पैरामीटर समर्थित नहीं है: {0}।
@@ -408,3 +411,4 @@ log.warpRegistrationProtectedFailed = उपलब्ध TLS रणनीति�
 # ---- checks of the adapter and leftovers of an earlier run
 err.tunNoTraffic = Zarp एडाप्टर चालू है, लेकिन उससे कोई ट्रैफ़िक नहीं जा रहा
 log.singboxOrphan = पिछली बार का sing-box अब भी चल रहा है और Zarp उसे संभाल नहीं सकता: उसे रोका जा रहा है।
+update.download = Zarp {0} डाउनलोड करें

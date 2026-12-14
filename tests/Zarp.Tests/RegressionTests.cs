@@ -244,12 +244,17 @@ static partial class Program
         }
     }
 
+    // A text file named winws2.exe can trigger a modal 16-bit application warning on Windows.
+    static string _failingWinws;
+    static string FailingWinws() => _failingWinws ?? (_failingWinws =
+        MakeFakeExe(Path.Combine(_data, "failing-winws"), "winws2.exe", 1));
+
     static void StubFiles(string dir, string version, string exe = null)
     {
         Directory.CreateDirectory(Path.Combine(dir, "lua"));
-        foreach (string file in new[] { "winws2.exe", "cygwin1.dll", "WinDivert.dll", "WinDivert64.sys", @"lua\zapret-lib.lua", @"lua\zapret-antidpi.lua" })
+        foreach (string file in new[] { "cygwin1.dll", "WinDivert.dll", "WinDivert64.sys", @"lua\zapret-lib.lua", @"lua\zapret-antidpi.lua" })
             File.WriteAllText(Path.Combine(dir, file), "test stub; not a driver");
-        if (exe != null) File.Copy(exe, Path.Combine(dir, "winws2.exe"), true);
+        File.Copy(exe ?? FailingWinws(), Path.Combine(dir, "winws2.exe"), true);
         File.WriteAllText(Path.Combine(dir, "version.txt"), version);
     }
 

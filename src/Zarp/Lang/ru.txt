@@ -242,6 +242,9 @@ endpoint.applies = Сохранённые настройки применятс�
 proxy.enable = Использовать свой сервер вместо WARP
 proxy.hint = Вставьте ссылку vless://, hysteria2:// (hy2://) или trojan:// либо https-адрес подписки (список таких ссылок). Поддерживаются TCP, WebSocket, gRPC, HTTPUpgrade, TLS (в том числе ECH), VLESS Reality/Vision и VLESS поверх XHTTP. Для Hysteria2 доступен Salamander. Подписки в формате JSON не поддерживаются. Zarp проверяет каждую стратегию zapret2 с каждым сервером и подключается с лучшей парой.
 proxy.link = Ссылка подключения
+proxy.server = Сервер
+proxy.automatic = Автоматически
+proxy.serverUnavailable = Выбранный сервер недоступен
 proxy.invalid = Ссылка неверна или не поддерживается. Проверьте адрес, порт, данные доступа и параметры транспорта.
 proxy.scheme = Ссылка должна начинаться с vless://, trojan:// или hysteria2:// (hy2://), либо быть https-адресом подписки.
 proxy.param = Параметр ссылки не поддерживается: {0}.
@@ -408,3 +411,4 @@ log.warpRegistrationProtectedFailed = WARP не удалось зарегист�
 # ---- checks of the adapter and leftovers of an earlier run
 err.tunNoTraffic = Адаптер Zarp поднялся, но трафик через него не идёт
 log.singboxOrphan = От прошлого запуска остался sing-box, который Zarp не может подхватить: останавливаю его.
+update.download = Скачать Zarp {0}

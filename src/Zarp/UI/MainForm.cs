@@ -18,6 +18,7 @@ namespace Zarp.UI
         readonly Label _hint = new Label();
         readonly Panel _progress = new Panel();
         readonly LinkLabel _logToggle = new LinkLabel();
+        readonly LinkLabel _releaseLink = new LinkLabel();
         readonly TextBox _log = new TextBox();
         readonly SettingsButton _settings = new SettingsButton();
         readonly LanguageButton _language = new LanguageButton();
@@ -36,6 +37,7 @@ namespace Zarp.UI
         bool _initialized, _initializing, _monitoring, _logExpanded;
         int _compactClientHeight;
         CloseActionForm _closePrompt;
+        AppRelease _release;
         const int CompactHeight = 500, LogHeight = 190;
 
         public MainForm(Engine engine, bool autostart, bool connectNow)
@@ -163,6 +165,15 @@ namespace Zarp.UI
             _logToggle.Location = new Point(22, CompactHeight - 34);
             _logToggle.Click += (s, e) => ToggleLog();
 
+            _releaseLink.LinkColor = Theme.Accent;
+            _releaseLink.ActiveLinkColor = Theme.Text;
+            _releaseLink.LinkBehavior = LinkBehavior.HoverUnderline;
+            _releaseLink.TextAlign = ContentAlignment.MiddleRight;
+            _releaseLink.SetBounds(158, CompactHeight - 36, ClientSize.Width - 178, 20);
+            _releaseLink.AutoEllipsis = true;
+            _releaseLink.Visible = false;
+            _releaseLink.LinkClicked += (s, e) => OpenRelease();
+
             _log.Multiline = true;
             _log.RightToLeft = RightToLeft.No;
             _log.ReadOnly = true;
@@ -175,7 +186,7 @@ namespace Zarp.UI
             _log.Visible = false;
             Theme.DarkScrollBars(_log);
 
-            Controls.AddRange(new Control[] { title, _sub, _language, _settings, _power, _status, _detail, _progress, _hint, _logToggle, _log });
+            Controls.AddRange(new Control[] { title, _sub, _language, _settings, _power, _status, _detail, _progress, _hint, _logToggle, _releaseLink, _log });
         }
 
         void BuildTray()
@@ -204,10 +215,39 @@ namespace Zarp.UI
             _settings.AccessibleName = L.T("main.settingsTip");
             _language.AccessibleName = L.T("main.languageTip");
             _logToggle.Text = L.T(_logExpanded ? "main.logHide" : "main.logShow");
+            if (_release != null) SetReleaseLinkText();
             _trayOpen.Text = L.T("tray.open");
             _traySettings.Text = L.T("tray.settings");
             _trayExit.Text = L.T("tray.exit");
             UpdateUi();
+        }
+
+        void SetReleaseLinkText()
+        {
+            _releaseLink.Text = L.T("update.download", _release.VersionText);
+            _tips.SetToolTip(_releaseLink, _releaseLink.Text);
+        }
+
+        async System.Threading.Tasks.Task CheckForReleaseAsync()
+        {
+            var release = await AppRelease.CheckAsync();
+            if (_exiting || IsDisposed || release == null) return;
+            _release = release;
+            SetReleaseLinkText();
+            _releaseLink.Show();
+        }
+
+        void OpenRelease()
+        {
+            if (_release == null) return;
+            try
+            {
+                System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(_release.PageUrl) { UseShellExecute = true })?.Dispose();
+            }
+            catch (Exception e) when (e is System.ComponentModel.Win32Exception || e is InvalidOperationException)
+            {
+                MessageBox.Show(this, _release.PageUrl, "Zarp", MessageBoxButtons.OK, MessageBoxIcon.Information);
+            }
         }
 
         void ShowLanguageMenu()
@@ -267,6 +307,9 @@ namespace Zarp.UI
             base.OnHandleCreated(e);
             if (_initialized || _initializing) return;
             _initializing = true;
+#if !DEBUG
+            _ = CheckForReleaseAsync();
+#endif
             UpdateUi();
             foreach (var line in StartupLog.Drain()) AppendLog(line);
             await _engine.RefreshStateAsync();

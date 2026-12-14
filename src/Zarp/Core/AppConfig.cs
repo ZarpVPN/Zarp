@@ -49,6 +49,8 @@ namespace Zarp.Core
     /// <summary>Настройки приложения. Хранятся в %LOCALAPPDATA%\Zarp\zarp.json.</summary>
     public sealed class AppConfig
     {
+        public string InactiveStrategyId { get; set; }
+        public Dictionary<string, TestResult> InactiveResults { get; set; } = new Dictionary<string, TestResult>();
         public string SelectedStrategyId { get; set; }
         public Dictionary<string, TestResult> Results { get; set; } = new Dictionary<string, TestResult>();
 
@@ -81,6 +83,7 @@ namespace Zarp.Core
         public bool UseProxy { get; set; } = false;
         /// <summary>Ссылка vless://, trojan:// или hysteria2:// (hy2://). Содержит пароль: в журнал не попадает.</summary>
         public string ProxyUri { get; set; } = "";
+        public string ProxyServerId { get; set; } = "";
         /// <summary>Пропускать IPv6 через собственный сервер. Если у сервера нет IPv6, его лучше выключить.</summary>
         public bool ProxyIpv6 { get; set; } = true;
         /// <summary>DNS-сервер для запросов через собственный сервер (первый IP из списка через запятую).</summary>
@@ -125,17 +128,25 @@ namespace Zarp.Core
             StrategyCountry = StrategyFilter.Normalize(StrategyCountry);
             CustomEndpoints = CustomEndpoints ?? "";
             ProxyUri = ProxyUri ?? "";
+            ProxyServerId = ProxyServerId ?? "";
             ProxyDns = string.IsNullOrWhiteSpace(ProxyDns) ? "1.1.1.1" : ProxyDns.Trim();
             Routing = Routing ?? new RoutingSettings();
             Routing.Normalize();
             ProxyApps = (ProxyApps ?? new List<string>()).Where(p => !string.IsNullOrWhiteSpace(p)).Select(p => p.Trim())
                 .Distinct(StringComparer.OrdinalIgnoreCase).ToList();
             Results = Results ?? new Dictionary<string, TestResult>();
-            foreach (var entry in Results.ToList())
+            InactiveResults = InactiveResults ?? new Dictionary<string, TestResult>();
+            NormalizeResults(InactiveResults);
+            NormalizeResults(Results);
+        }
+
+        static void NormalizeResults(Dictionary<string, TestResult> results)
+        {
+            foreach (var entry in results.ToList())
             {
                 var r = entry.Value;
                 if (string.IsNullOrWhiteSpace(entry.Key) || r == null || r.StrategyId != entry.Key || r.ConnectMs < 0 || r.PingMs < 0)
-                    Results.Remove(entry.Key);
+                    results.Remove(entry.Key);
                 else if (!r.Ok) { r.Confirmed = false; r.Independent = false; }
             }
         }

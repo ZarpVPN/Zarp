@@ -135,15 +135,22 @@ namespace Zarp.Core
         List<Strategy> ProxyServers()
         {
             string source = (Config.ProxyUri ?? "").Trim();
-            var profiles = new List<ProxyProfile>();
             if (Subscription.IsUrl(source))
             {
-                var snapshot = Subscriptions.Load(source);
-                if (snapshot == null) return new List<Strategy>();
-                foreach (var link in snapshot.Links)
-                    if (ProxyProfile.TryParse(link, out var p) && profiles.All(x => x.Id != p.Id)) profiles.Add(p);
+                var servers = SubscriptionServers(source);
+                return string.IsNullOrEmpty(Config.ProxyServerId) ? servers
+                    : servers.Where(server => server.Profile.Id == Config.ProxyServerId).ToList();
             }
-            else if (ProxyProfile.TryParse(source, out var profile)) profiles.Add(profile);
+            return ProxyProfile.TryParse(source, out var profile) ? Subscription.ToStrategies(new[] { profile }) : new List<Strategy>();
+        }
+
+        public List<Strategy> SubscriptionServers(string source)
+        {
+            var profiles = new List<ProxyProfile>();
+            var snapshot = Subscriptions.Load(source);
+            if (snapshot == null) return new List<Strategy>();
+            foreach (var link in snapshot.Links)
+                if (ProxyProfile.TryParse(link, out var profile) && profiles.All(previous => previous.Id != profile.Id)) profiles.Add(profile);
             return Subscription.ToStrategies(profiles);
         }
 
@@ -191,21 +198,39 @@ namespace Zarp.Core
         /// сбрасываются: они относились к другому серверу. Уже работающее подключение не трогается до переподключения.
         /// Возвращает false, пока идёт другая операция.
         /// </summary>
-        public bool ApplyConnection(string endpoints, bool useProxy, string proxyUri)
+        public bool ApplyConnection(string endpoints, bool useProxy, string proxyUri, string proxyServerId = null)
         {
             if (IsBusy) return false;
             endpoints = (endpoints ?? "").Trim();
             proxyUri = (proxyUri ?? "").Trim();
-            bool changed = endpoints != Config.CustomEndpoints.Trim() || useProxy != Config.UseProxy || proxyUri != Config.ProxyUri.Trim();
+            bool sourceChanged = proxyUri != Config.ProxyUri.Trim();
+            string selectedServer = Subscription.IsUrl(proxyUri) ? (proxyServerId ?? (sourceChanged ? "" : Config.ProxyServerId)) : "";
+            bool endpointsChanged = endpoints != Config.CustomEndpoints.Trim();
+            bool switched = useProxy != Config.UseProxy;
+            bool changed = endpointsChanged || switched || sourceChanged || selectedServer != Config.ProxyServerId;
+            if (switched)
+            {
+                (Config.Results, Config.InactiveResults) = (Config.InactiveResults, Config.Results);
+                (Config.SelectedStrategyId, Config.InactiveStrategyId) = (Config.InactiveStrategyId, Config.SelectedStrategyId);
+            }
+            if (useProxy ? endpointsChanged : sourceChanged)
+            {
+                Config.InactiveResults.Clear();
+                Config.InactiveStrategyId = null;
+            }
             Config.CustomEndpoints = endpoints;
             Config.UseProxy = useProxy;
             Config.ProxyUri = proxyUri;
+            Config.ProxyServerId = selectedServer;
             if (changed)
             {
                 ClearProxyRecovery();
                 _scanResults.Clear();
-                Config.Results.Clear();
-                Config.SelectedStrategyId = null;
+                if (useProxy ? sourceChanged : endpointsChanged)
+                {
+                    Config.Results.Clear();
+                    Config.SelectedStrategyId = null;
+                }
             }
             ReloadStrategies();
             Zapret.ExtraAddresses = EndpointParser.Addresses(EndpointList());
@@ -334,10 +359,11 @@ namespace Zarp.Core
         /// <summary>Проверить только выбранные в настройках стратегии (все, без остановки). Исключённые фильтром пропускаются.</summary>
         public Task TestStrategiesAsync(IEnumerable<Strategy> only) => Run(async ct =>
         {
-            var allowed = new HashSet<string>(Candidates.Select(c => c.Id));
-            var list = only.Where(s => allowed.Contains(s.Id)).ToList();
-            if (list.Count == 0) return;
+            var ids = new HashSet<string>(only.Select(s => s.Id));
+            if (!Candidates.Any(s => ids.Contains(s.Id))) return;
             if (!await PrepareAsync(ct, searching: true)) return;
+            var list = Candidates.Where(s => ids.Contains(s.Id)).ToList();
+            if (list.Count == 0) { Set(EngineState.Idle, M("proxy.serverUnavailable")); return; }
             await SearchAndApplyAsync(list, 0, "log.searchSelected", ct);
         });
 
@@ -346,7 +372,9 @@ namespace Zarp.Core
         {
             if (Candidates.All(c => c.Id != s.Id)) return; // исключена фильтром стран
             if (!await PrepareAsync(ct, searching: false)) return;
-            if (await ApplyAsync(s, ct))
+            var current = Candidates.FirstOrDefault(c => c.Id == s.Id);
+            if (current == null) { Set(EngineState.Idle, M("proxy.serverUnavailable")); return; }
+            if (await ApplyAsync(current, ct))
             {
                 Config.SelectedStrategyId = s.Id;
                 Config.Save();
@@ -1364,15 +1392,26 @@ namespace Zarp.Core
         /// </summary>
         public async Task<SubscriptionResult> LoadSubscriptionAsync(string url, CancellationToken ct = default)
         {
+            var result = await DownloadSubscriptionAsync(url, ct).ConfigureAwait(false);
+            ct.ThrowIfCancellationRequested();
+            CommitSubscription(url, result);
+            return result;
+        }
+
+        internal Task<SubscriptionResult> DownloadSubscriptionAsync(string url, CancellationToken ct)
+        {
             url = (url ?? "").Trim();
             if (!Subscription.IsUrl(url)) throw new SubscriptionException("redirect");
-            var result = await Subscription.LoadAsync(url, SubscriptionHandler, ct).ConfigureAwait(false);
+            return Subscription.LoadAsync(url, SubscriptionHandler, ct);
+        }
+
+        internal void CommitSubscription(string url, SubscriptionResult result)
+        {
             if (result.Servers.Count > 0)
             {
                 Subscriptions.Save(url, result.Servers.Select(s => s.Link), DateTime.UtcNow);
                 Log.Write(L.T("log.subscriptionLoaded", result.Servers.Count, result.Unsupported, result.Refused));
             }
-            return result;
         }
 
         /// <summary>Сколько серверов в сохранённом списке подписки и когда он обновлялся (для окна). null - списка нет.</summary>
@@ -1413,6 +1452,11 @@ namespace Zarp.Core
             }
             if (Candidates.Count == 0)
             {
+                if (!string.IsNullOrEmpty(Config.ProxyServerId) && ProxyServers().Count == 0)
+                {
+                    Set(EngineState.Idle, M("proxy.serverUnavailable"));
+                    return false;
+                }
                 Log.Write(L.T("log.subscriptionEmpty", 0, 0));
                 Set(EngineState.Idle, M("detail.subscriptionEmpty"));
                 return false;

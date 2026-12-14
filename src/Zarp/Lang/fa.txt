@@ -243,6 +243,9 @@ endpoint.applies = تغییرات پس از ذخیره و هنگام اتصال 
 proxy.enable = استفاده از سرور من به‌جای WARP
 proxy.hint = یک لینک ‎vless://‎، ‎hysteria2://‎ یا ‎hy2://‎، ‎trojan://‎، یا نشانی ‎https://‎ اشتراکِ حاوی این لینک‌ها وارد کنید. پشتیبانی: TCP، WebSocket، gRPC، HTTPUpgrade، TLS با ECH، VLESS Reality/Vision و VLESS روی XHTTP. Hysteria2 از Salamander پشتیبانی می‌کند. اشتراک JSON پشتیبانی نمی‌شود. Zarp همهٔ ترکیب‌های راهبرد zapret2 و سرور را آزمایش می‌کند و بهترین را انتخاب می‌کند.
 proxy.link = لینک اتصال
+proxy.server = سرور
+proxy.automatic = خودکار
+proxy.serverUnavailable = سرور انتخاب‌شده در دسترس نیست
 proxy.invalid = لینک نامعتبر یا پشتیبانی‌نشده است. نشانی، درگاه، اطلاعات ورود و پارامترهای انتقال را بررسی کنید.
 proxy.scheme = لینک باید با ‎vless://‎، ‎trojan://‎، ‎hysteria2://‎ یا ‎hy2://‎ آغاز شود، یا نشانی ‎https://‎ یک اشتراک باشد.
 proxy.param = پارامتر لینک پشتیبانی نمی‌شود: {0}.
@@ -408,3 +411,4 @@ log.warpRegistrationProtectedFailed = ثبت WARP با راهبردهای TLS م
 
 err.tunNoTraffic = آداپتور Zarp فعال است، اما ترافیکی از آن عبور نمی‌کند
 log.singboxOrphan = یک sing-box از اجرای قبلی فعال مانده و Zarp نمی‌تواند آن را مدیریت کند؛ متوقف می‌شود.
+update.download = دانلود Zarp {0}

@@ -129,6 +129,7 @@ gh attestation verify .\Zarp.exe --repo ZarpVPN/Zarp     # proves the file was b
 
 Zarp does not collect, store or send any personal data, and it has no telemetry. It makes only these network requests:
 
+- The GitHub Releases API at startup to check for a newer Windows version.
 - `https://www.cloudflare.com/cdn-cgi/trace`, while testing or connecting, and every 15 seconds while WARP is connected, to check that traffic goes through WARP and to measure latency. With your own server the same page is requested through the server.
 - Only if you use your own server: the connection to that server. Its link, with the password, is kept in `zarp.json` in your data folder and never written to the log.
 - Only if you use a subscription: one `https://` request to the address you set, when you save it, press Save again to refresh it, or connect with a list that is older than 12 hours. The token in that address is kept in `zarp.json` and never written to the log; the list of servers it returns is kept in `subscription.json`.

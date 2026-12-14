@@ -19,6 +19,7 @@ namespace Zarp.UI
         readonly DarkTextBox _link = new DarkTextBox(true);
         readonly DarkTextBox _dns = new DarkTextBox(false);
         readonly DarkTextBox _endpoints = new DarkTextBox(true);
+        readonly ComboBox _server = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, RightToLeft = RightToLeft.No };
         readonly Label _linkStatus = new Label();
         readonly Label _endpointStatus = new Label();
         readonly Panel _serverPanel = new Panel();
@@ -31,6 +32,14 @@ namespace Zarp.UI
         readonly System.Threading.CancellationTokenSource _cancel = new System.Threading.CancellationTokenSource();
         Msg _failure;
         string _failureFor;
+
+        sealed class ServerChoice
+        {
+            public string Id { get; }
+            readonly string _name;
+            public ServerChoice(string id, string name) { Id = id; _name = name; }
+            public override string ToString() => _name;
+        }
 
         public ConnectionForm(Engine engine) : base(L.T("endpoint.title"))
         {
@@ -60,7 +69,11 @@ namespace Zarp.UI
             _linkStatus.Bounds = new Rectangle(0, _link.Bottom + 6, W, _statusHeight);
             _linkStatus.AutoSize = false;
             _linkStatus.AutoEllipsis = true;
-            _ipv6.Location = new Point(0, _linkStatus.Bottom + 6);
+            _server.Bounds = new Rectangle(0, _linkStatus.Bottom + 6, W, 28);
+            _server.AccessibleName = L.T("proxy.server");
+            _server.BackColor = Theme.Back;
+            _server.ForeColor = Theme.Text;
+            _ipv6.Location = new Point(0, _server.Bottom + 8);
             // шрифт задан явно: ширина считается сейчас, до того как метка попадёт на форму и унаследует его
             var dnsLabel = new Label { Text = L.T("proxy.dns"), Font = Font, AutoSize = true, ForeColor = Theme.Text };
             dnsLabel.Location = new Point(0, 0);
@@ -70,7 +83,7 @@ namespace Zarp.UI
             _dns.Location = new Point(W - _dns.Width, _ipv6.Top - 1);
             dnsLabel.Location = new Point(_dns.Left - 10 - dnsLabel.PreferredWidth, _ipv6.Top + 6);
             _serverPanel.Size = new Size(W, Math.Max(_ipv6.Bottom, _dns.Bottom) + 2);
-            _serverPanel.Controls.AddRange(new Control[] { proxyHint, _link, _linkStatus, _ipv6, dnsLabel, _dns });
+            _serverPanel.Controls.AddRange(new Control[] { proxyHint, _link, _linkStatus, _server, _ipv6, dnsLabel, _dns });
 
             // ---- эндпоинты WARP
             var warpTitle = new Label { Text = L.T("endpoint.warp"), Font = Theme.Font(10.5f, FontStyle.Bold), AutoSize = true, Location = Point.Empty };
@@ -105,11 +118,12 @@ namespace Zarp.UI
             Controls.AddRange(new Control[] { title, _useProxy, _serverPanel, _warpPanel, applies, _save, _close });
 
             LoadValues();
-            _useProxy.CheckedChanged += (s, e) => Changed();
+            _useProxy.CheckedChanged += (s, e) => ChangeMode();
             _ipv6.CheckedChanged += (s, e) => Changed();
             _link.TextChanged += (s, e) => Changed();
             _dns.TextChanged += (s, e) => Changed();
             _endpoints.TextChanged += (s, e) => Changed();
+            _server.SelectedIndexChanged += (s, e) => Changed();
             engine.Changed += OnEngineChanged;
             Changed();
         }
@@ -123,8 +137,40 @@ namespace Zarp.UI
             _ipv6.Checked = c.ProxyIpv6;
             _dns.Text = c.ProxyDns;
             _endpoints.Text = c.CustomEndpoints;
+            LoadServerChoices();
             _loading = false;
         }
+
+        void LoadServerChoices()
+        {
+            var config = _engine.Config;
+            _server.Items.Clear();
+            _server.Items.Add(new ServerChoice("", L.T("proxy.automatic")));
+            if (Subscription.IsUrl(config.ProxyUri))
+            {
+                foreach (var server in _engine.SubscriptionServers(config.ProxyUri))
+                    _server.Items.Add(new ServerChoice(server.Profile.Id, server.Name));
+            }
+            var selected = _server.Items.Cast<ServerChoice>().FirstOrDefault(server => server.Id == config.ProxyServerId);
+            if (selected == null && !string.IsNullOrEmpty(config.ProxyServerId))
+            {
+                selected = new ServerChoice(config.ProxyServerId, L.T("proxy.serverUnavailable"));
+                _server.Items.Add(selected);
+            }
+            _server.SelectedItem = selected ?? _server.Items[0];
+        }
+
+        void ChangeMode()
+        {
+            if (_loading) return;
+            var config = _engine.Config;
+            bool enabled = _useProxy.Checked;
+            if (!enabled || Subscription.IsUrl(config.ProxyUri) || ProxyProfile.TryParse(config.ProxyUri, out _))
+                _engine.ApplyConnection(config.CustomEndpoints, enabled, config.ProxyUri);
+            Changed();
+        }
+
+        string SelectedServerId => (_server.SelectedItem as ServerChoice)?.Id ?? "";
 
         static bool DnsValid(string text)
         {
@@ -163,7 +209,11 @@ namespace Zarp.UI
             _warpPlus.Enabled = !_engine.IsBusy && !_loadingSubscription;
 
             var c = _engine.Config;
-            bool dirty = _useProxy.Checked != c.UseProxy || _link.Text.Trim() != c.ProxyUri.Trim() || _ipv6.Checked != c.ProxyIpv6
+            bool sameSource = _link.Text.Trim() == c.ProxyUri.Trim();
+            _server.Visible = subscription && sameSource;
+            _server.Enabled = !_engine.IsBusy && !_loadingSubscription;
+            _useProxy.Enabled = !_engine.IsBusy && !_loadingSubscription && _engine.State != EngineState.Connected;
+            bool dirty = _useProxy.Checked != c.UseProxy || !sameSource || _ipv6.Checked != c.ProxyIpv6 || SelectedServerId != c.ProxyServerId
                          || _dns.Text.Trim() != c.ProxyDns || _endpoints.Text.Trim() != c.CustomEndpoints.Trim();
             // подписку «Сохранить» ещё и загружает заново: так обновляют список серверов, не меняя адрес
             _save.Enabled = !_engine.IsBusy && !_loadingSubscription && (dirty || (proxy && subscription)) && endpointsOk && (!proxy || ((profile != null || subscription) && dnsOk));
@@ -184,14 +234,17 @@ namespace Zarp.UI
         {
             if (!_save.Enabled) return;
             string text = _link.Text.Trim();
-            if (_useProxy.Checked && Subscription.IsUrl(text))
+            var c = _engine.Config;
+            bool sameSource = text == c.ProxyUri.Trim();
+            string selectedServer = sameSource ? SelectedServerId : "";
+            if (_useProxy.Checked && Subscription.IsUrl(text) && (!sameSource || selectedServer == c.ProxyServerId))
             {
                 // список серверов загружается сразу: так сразу видно, что подписка работает и сколько в ней серверов
                 _loadingSubscription = true;
                 Changed();
                 SubscriptionResult result = null;
                 Msg failure = null;
-                try { result = await _engine.LoadSubscriptionAsync(text, _cancel.Token); }
+                try { result = await _engine.DownloadSubscriptionAsync(text, _cancel.Token); }
                 catch (SubscriptionException e) { failure = new Msg("proxy.subscriptionFailed", e.Describe().ToString()); }
                 catch (OperationCanceledException) { return; }
                 catch (Exception) { failure = new Msg("proxy.subscriptionFailed", L.T("proxy.subNetwork")); }
@@ -206,12 +259,26 @@ namespace Zarp.UI
                     Changed();
                     return;
                 }
+                if (_engine.IsBusy || text != _link.Text.Trim()) { Changed(); return; }
+                try { _engine.CommitSubscription(text, result); }
+                catch (Exception e) when (e is System.IO.IOException || e is UnauthorizedAccessException)
+                {
+                    _failure = new Msg("log.configSaveFailed", e.Message);
+                    _failureFor = text;
+                    Changed();
+                    return;
+                }
                 _failure = null;
             }
-            var c = _engine.Config;
-            c.ProxyIpv6 = _ipv6.Checked;
-            c.ProxyDns = _dns.Text.Trim();
-            _engine.ApplyConnection(_endpoints.Text, _useProxy.Checked, _link.Text);
+            if (_useProxy.Checked)
+            {
+                c.ProxyIpv6 = _ipv6.Checked;
+                c.ProxyDns = _dns.Text.Trim();
+                _engine.ApplyConnection(_endpoints.Text, true, text, selectedServer);
+            }
+            else
+                _engine.ApplyConnection(_endpoints.Text, false, c.ProxyUri);
+            LoadServerChoices();
             Changed();
         }
 
